@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网页二维码解析
 // @namespace    https://tampermonkey.net/
-// @version      0.5.1
+// @version      0.5.2
 // @description  打开 hxcy.top 的二维码链接并在百度网盘显示原帖提取码
 // @match        *://hxcy.top/*
 // @match        *://www.hxcy.top/*
@@ -35,6 +35,7 @@
     const downloadCardLabel = /^(?:可用下载地址|文件来源|文件说明|更新时间)\s*[:：]?$/;
     const codePattern = /(?:提取码\s*[:：]?|提取\s*[:：])\s*([a-z0-9]{4,6})(?![a-z0-9])/gi;
     const pageUrl = new URL(location.href);
+    const pendingKey = 'hxcy:pending-short-image';
 
     function onPageReady(callback) {
         if (document.readyState === 'loading') {
@@ -483,10 +484,20 @@
     async function openDestination(url, code, useAuthorDefault) {
         const destination = await resolveShareRedirect(url);
         const key = shareStorageKey(destination);
+        if (key) await GM.deleteValue(pendingKey);
         if (key && useAuthorDefault && !destination.searchParams.get('pwd')) {
             destination.searchParams.set('pwd', code?.text || 'yezi');
         }
-        if (key && code && !useAuthorDefault) {
+        if (!key && destination.origin === 'https://326462.xyz' && destination.pathname.startsWith('/g/')
+            && code?.image) {
+            // 浏览器能跟随短链，但请求未必能读到最终地址。只保留单次、短时的图片提示。
+            const previous = await GM.getValue(pendingKey);
+            const expiresAt = Date.now() + 20000;
+            const pending = previous?.expiresAt > Date.now() && previous.image !== code.image
+                ? { expiresAt }
+                : { image: code.image, source: pageUrl.pathname, expiresAt };
+            await GM.setValue(pendingKey, pending);
+        } else if (key && code && !useAuthorDefault) {
             await GM.setValue(key, { ...code, expiresAt: Date.now() + 120000 });
         } else if (key) {
             await GM.deleteValue(key);
@@ -495,7 +506,7 @@
     }
 
     function placePanelByCodeInput(panel) {
-        const selector = 'input[placeholder*="提取码"], input[aria-label*="提取码"], input#accessCode, input[name="pwd"]';
+        const selector = 'input[placeholder*="提取码"], input[aria-label*="提取码"], input#accessCode, input[name="pwd"], input[maxlength="4"]';
         const gap = 12;
         let frame = 0;
 
@@ -561,7 +572,17 @@
 
     async function showCodeOnSharePage(key) {
         if (!key) return;
-        const code = await GM.getValue(key);
+        let code = await GM.getValue(key);
+        if (!code && pageUrl.pathname === '/share/init') {
+            const pending = await GM.getValue(pendingKey);
+            if (pending) {
+                await GM.deleteValue(pendingKey);
+                if (pending.image && pending.expiresAt > Date.now()) {
+                    code = { ...pending, expiresAt: Date.now() + 120000 };
+                    await GM.setValue(key, code);
+                }
+            }
+        }
         if (!code) return;
         if (Date.now() > code.expiresAt) {
             await GM.deleteValue(key);
@@ -589,7 +610,7 @@
         close.textContent = '关闭';
         close.style.cssText = 'float:right;margin-inline-start:12px;cursor:pointer';
         const heading = document.createElement('strong');
-        heading.textContent = '提取码';
+        heading.textContent = code.source ? '最近打开的帖子 ' + code.source + ' · 请核对提取码' : '提取码';
         const content = document.createElement('div');
         content.style.marginBlockStart = '8px';
         panel.append(close, heading, content);
@@ -637,7 +658,7 @@
     }
 
     function addOpenButton(link, post, inlineCode, mirrors = [], decodedHref) {
-        const button = inlineCode ? document.createElement('button') : link.cloneNode(true);
+        const button = inlineCode ? document.createElement('button') : link.cloneNode(true); 
         let caption;
         let captionText;
         if (inlineCode) {
@@ -724,3 +745,4 @@
         }
     });
 })();
+
